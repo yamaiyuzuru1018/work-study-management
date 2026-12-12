@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>勤工助学管理系统</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f0f4f8;color:#202b3b;font:16px/1.55 system-ui,sans-serif}
+main{width:min(1100px,100% - 32px);margin:36px auto}h1{margin:0 0 14px;font-size:clamp(28px,6vw,40px)}
+section{background:white;border:1px solid #dbe1ea;border-radius:12px;margin:14px 0;padding:20px}h2{font-size:20px;margin:0 0 12px}
+nav,form,.actions{display:flex;flex-wrap:wrap;gap:8px;align-items:end}label{display:grid;gap:4px}
+button,input,select,textarea{font:inherit;color:inherit;background:white;border:1px solid #9cacc2;padding:7px 10px;border-radius:7px}
+button{cursor:pointer}button:disabled{opacity:.6;cursor:default}.primary,button[aria-current=true]{background:#3b4b8e;color:white;border-color:#3b4b8e}
+textarea{resize:vertical;max-width:100%}p[role=status]{min-height:24px}.error{color:#9b2020}.table{overflow:auto}
+table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:8px;border-bottom:1px solid #dbe1ea;white-space:pre-wrap;overflow-wrap:anywhere}
+[v-cloak]{display:none}
+</style>
+<main id="app" v-cloak>
+  <h1>勤工助学管理系统</h1>
+  <nav aria-label="功能模块">
+    <button v-for="(item,key) in modules" :key="key" :aria-current="String(active===key)" :disabled="busy" @click="switchTo(key)">{{item.label}}</button>
+  </nav>
+  <p role="status" :class="{error:failed}">{{message}}</p>
+  <section v-if="module.fields.length">
+    <h2>{{editing ? '编辑' : module.action}} · {{module.label}}</h2>
+    <form @submit.prevent="save">
+      <label v-for="field in module.fields" :key="field.key">{{field.label}}
+        <select v-if="field.ref" v-model="draft[field.key]" required>
+          <option value="" disabled>请选择</option>
+          <option v-for="row in options(field)" :key="row.id" :value="row.id">{{caption(field.ref,row)}}</option>
+        </select>
+        <textarea v-else-if="field.long" v-model.trim="draft[field.key]" maxlength="1000" required></textarea>
+        <input v-else v-model.trim="draft[field.key]" :type="field.type || 'text'" :maxlength="field.key==='student'?80:120"
+          :min="field.type==='number'?'0.01':undefined" :max="field.type==='number'?'24':undefined"
+          :step="field.type==='number'?'0.01':undefined" required>
+      </label>
+      <button class="primary" :disabled="busy">{{editing?'保存':module.action}}</button>
+      <button v-if="editing" type="button" :disabled="busy" @click="reset">取消编辑</button>
+    </form>
+  </section>
+  <section v-if="action">
+    <h2>{{action.kind==='reply'?'回复反馈':'审批申请'}}</h2>
+    <form @submit.prevent="saveAction">
+      <label v-if="action.kind==='decision'">审批结果
+        <select v-model="outcome" required>
+          <option value="" disabled>请选择</option><option value="true">通过</option><option value="false">驳回</option>
+        </select>
+      </label>
+      <label>{{action.kind==='reply'?'回复内容':'审批意见'}}
+        <textarea v-model.trim="responseText" required maxlength="1000"></textarea>
+      </label>
+      <button class="primary" :disabled="busy">提交</button>
+      <button type="button" :disabled="busy" @click="action=null">取消</button>
+    </form>
+  </section>
+  <section>
+    <h2>{{module.label}}列表</h2>
+    <label>筛选当前列表<input type="search" v-model.trim="filter"></label>
+    <p v-if="!visible.length">暂无匹配记录</p>
+    <div v-else class="table"><table>
+      <thead><tr><th v-for="field in shown" :key="field.key">{{field.label}}</th><th>操作</th></tr></thead>
+      <tbody><tr v-for="row in visible" :key="row.id">
+        <td v-for="field in shown" :key="field.key">{{display(row,field)}}</td>
+        <td><div class="actions">
+          <template v-if="canEdit(row)">
+            <button :disabled="busy" @click="edit(row)">编辑</button>
+            <button :disabled="busy" @click="remove(row)">删除</button>
+          </template>
+          <button v-if="module.approval && row.status==='PENDING'" :disabled="busy" @click="begin('decision',row)">审批</button>
+          <button v-if="active==='workers' && row.active" :disabled="busy" @click="end(row)">结束岗位</button>
+          <button v-if="active==='feedback'" :disabled="busy" @click="begin('reply',row)">{{row.reply?'更新回复':'回复'}}</button>
+        </div></td>
+      </tr></tbody>
+    </table></div>
+  </section>
+</main>
+<script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
+<script>
+const f=(key,label,props={})=>({key,label,...props});
+const ref=(key,label,target)=>f(key,label,{ref:target});
+const long=(key,label)=>f(key,label,{long:true});
+const name=f('name','姓名');
+const student=f('student','学号');
+const resume=ref('resume_id','学生简历','resumes');
+const worker=ref('worker_id','在岗人员','workers');
+const date=f('worked_on','工作日期',{type:'date'});
+const approval=[f('status','审批状态'),f('opinion','审批意见')];
+const modules={
+  categories:{label:'岗位分类',action:'新增',fields:[f('name','分类名称')]},
+  jobs:{label:'岗位管理',action:'发布',fields:[ref('category_id','分类','categories'),f('title','岗位名称'),long('description','岗位说明')]},
+  resumes:{label:'简历管理',action:'新增',fields:[student,name,long('skills','技能与经历')]},
+  applications:{label:'岗位申请',action:'提交',approval:true,fields:[ref('job_id','岗位','jobs'),resume,long('reason','申请理由')],extra:approval},
+  workers:{label:'在岗人员',fields:[],extra:[student,name,f('title','岗位名称'),f('active','状态'),f('total_hours','累计工时')]},
+  hours:{label:'工时记录',action:'登记',fields:[worker,date,f('hours_value','工时（小时）',{type:'number'})]},
+  work_logs:{label:'工作记录',action:'登记',fields:[worker,date,long('content','工作内容')]},
+  scholarships:{label:'奖学金信息',action:'发布',fields:[f('title','奖项名称'),long('description','资格与说明')]},
+  scholarship_requests:{label:'奖学金申请',action:'提交',approval:true,fields:[ref('scholarship_id','奖项','scholarships'),resume,long('reason','申请理由')],extra:approval},
+  feedback:{label:'系统反馈',action:'提交',fields:[resume,long('content','反馈内容')],extra:[f('reply','处理回复')]},
+};
+const statuses={PENDING:'待审批',APPROVED:'已通过',REJECTED:'已驳回'};
+Vue.createApp({
+  data:()=>({modules,active:'categories',data:Object.fromEntries(Object.keys(modules).map(key=>[key,[]])),
+    draft:{},editing:null,action:null,outcome:'',responseText:'',filter:'',busy:false,failed:false,message:''}),
+  computed:{
+    module(){return this.modules[this.active];},
+    shown(){return this.module.fields.concat(this.module.extra||[]);},
+    visible(){return this.data[this.active].filter(row=>this.shown.some(field=>
+      String(this.display(row,field)).toLowerCase().includes(this.filter.toLowerCase())));},
+  },
+  mounted(){this.reset();this.run(this.load);},
+  methods:{
+    async api(path,method='GET',body){
+      const reply=await fetch('/api/'+path,{method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+      if(!reply.ok){const issue=await reply.json().catch(()=>({}));throw Error(issue.error||'请求失败（HTTP '+reply.status+'）');}
+      if(method==='GET')return reply.json();
+    },
+    async run(action){
+      if(this.busy)return;
+      this.busy=true;this.message='';this.failed=false;
+      try{await action();}catch(e){this.message=e.message;this.failed=true;}finally{this.busy=false;}
+    },
+    async load(){
+      const keys=Object.keys(modules);
+      const rows=await Promise.all(keys.map(key=>this.api(key)));
+      keys.forEach((key,index)=>this.data[key]=rows[index]);
+    },
+    reset(){this.editing=null;this.action=null;this.draft=Object.fromEntries(this.module.fields.map(field=>[field.key,'']));},
+    switchTo(key){this.active=key;this.filter='';this.message='';this.reset();},
+    options(field){return this.data[field.ref].filter(row=>field.ref!=='workers'||row.active);},
+    caption(target,row){
+      if(target==='workers')return row.student+' · '+row.name+' · '+row.title;
+      if(target==='resumes')return row.student+' · '+row.name;
+      return row.title||row.name;
+    },
+    display(row,field){
+      const value=row[field.key];
+      if(field.ref){
+        const linked=this.data[field.ref].find(item=>item.id===value);
+        return linked?this.caption(field.ref,linked):value;
+      }
+      if(field.key==='status')return statuses[value]||value;
+      if(field.key==='active')return value?'在岗':'已结束';
+      return value??'';
+    },
+    canEdit(row){
+      return this.module.fields.length>0&&(!this.module.approval||row.status==='PENDING')&&
+        (this.active!=='feedback'||!row.reply)&&
+        (row.worker_id==null||this.data.workers.some(worker=>worker.id===row.worker_id&&worker.active));
+    },
+    edit(row){this.action=null;this.editing=row.id;this.draft=Object.fromEntries(this.module.fields.map(field=>[field.key,row[field.key]]));},
+    save(){return this.run(async()=>{await this.api(this.active+(this.editing?'/'+this.editing:''),this.editing?'PUT':'POST',this.draft);await this.done('已保存');});},
+    remove(row){
+      if(!confirm('确认删除该记录？'))return;
+      return this.run(async()=>{await this.api(this.active+'/'+row.id,'DELETE');await this.done('已删除');});
+    },
+    end(row){
+      if(!confirm('确认结束该学生的在岗状态？'))return;
+      return this.run(async()=>{await this.api('workers/'+row.id+'/end','POST');await this.done('已结束岗位');});
+    },
+    begin(kind,row){this.reset();this.action={kind,id:row.id};this.outcome='';this.responseText=kind==='reply'?row.reply||'':'';},
+    saveAction(){return this.run(async()=>{
+      const {kind,id}=this.action;
+      const payload=kind==='decision'?{approved:this.outcome==='true',opinion:this.responseText}:{reply:this.responseText};
+      await this.api(this.active+'/'+id+'/'+kind,'POST',payload);
+      await this.done(kind==='decision'?'已保存审批':'已更新回复');
+    });},
+    async done(message){this.reset();await this.load();this.message=message;},
+  },
+}).mount('#app');
+</script>
+</html>
